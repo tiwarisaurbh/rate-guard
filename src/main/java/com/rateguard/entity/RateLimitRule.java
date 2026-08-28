@@ -11,7 +11,13 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Entity
-@Table(name = "rate_limit_rules")
+@Table(
+        name = "rate_limit_rules",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_rate_limit_route_method",
+                columnNames = {"route", "http_method"}
+        )
+)
 public class RateLimitRule {
 
     @Id

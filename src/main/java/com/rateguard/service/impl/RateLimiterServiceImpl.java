@@ -1,6 +1,7 @@
 package com.rateguard.service.impl;
 
 import com.rateguard.redis.RedisRateLimiter;
+import com.rateguard.service.RateLimitDecision;
 import com.rateguard.service.RateLimiterService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -12,20 +13,15 @@ public class RateLimiterServiceImpl implements RateLimiterService {
     private final RedisRateLimiter redisRateLimiter;
 
     @Override
-    public boolean isAllowed(
+    public RateLimitDecision checkLimit(
             String key,
             int requestLimit,
             int windowSeconds) {
 
-        return redisRateLimiter.isAllowed(
+        return redisRateLimiter.tryConsume(
                 key,
                 requestLimit,
                 windowSeconds
         );
-    }
-
-    @Override
-    public long getResetTime(String key, int windowSeconds) {
-        return redisRateLimiter.getResetTime(key, windowSeconds);
     }
 }

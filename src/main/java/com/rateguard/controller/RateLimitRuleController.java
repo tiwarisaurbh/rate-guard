@@ -52,7 +52,7 @@ public class RateLimitRuleController {
     @PutMapping("/{id}")
     public RateLimitRuleResponse updateRule(
             @PathVariable Long id,
-            @RequestBody RateLimitRuleRequest request) {
+            @Valid @RequestBody RateLimitRuleRequest request) {
 
         return rateLimitRuleService.updateRule(id, request);
     }

@@ -2,11 +2,9 @@ package com.rateguard.service;
 
 public interface RateLimiterService {
 
-    boolean isAllowed(
+    RateLimitDecision checkLimit(
             String key,
             int requestLimit,
             int windowSeconds
     );
-
-    long getResetTime(String key, int windowSeconds);
 }

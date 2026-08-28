@@ -3,10 +3,13 @@ package com.rateguard.service.impl;
 import com.rateguard.dto.RateLimitRuleRequest;
 import com.rateguard.dto.RateLimitRuleResponse;
 import com.rateguard.entity.RateLimitRule;
+import com.rateguard.exception.RuleNotFoundException;
 import com.rateguard.repository.RateLimitRuleRepository;
 import com.rateguard.service.RateLimitRuleService;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -20,15 +23,16 @@ public class RateLimitRuleServiceImpl implements RateLimitRuleService {
     private final RateLimitRuleRepository rateLimitRuleRepository;
 
     @Override
+    @CacheEvict(cacheNames = "activeRules", allEntries = true)
     public RateLimitRuleResponse createRule(RateLimitRuleRequest request) {
 
         // 1. Create entity
         RateLimitRule rateLimitRule = new RateLimitRule();
 
         // 2. Copy request data -> entity
-        rateLimitRule.setRuleName(request.getRuleName());
-        rateLimitRule.setRoute(request.getRule());
-        rateLimitRule.setHttpMethod(request.getHttpMethod());
+        rateLimitRule.setRuleName(request.getRuleName().trim());
+        rateLimitRule.setRoute(request.getRule().trim());
+        rateLimitRule.setHttpMethod(request.getHttpMethod().trim().toUpperCase());
         rateLimitRule.setRequestLimit(request.getRequestLimit());
         rateLimitRule.setWindowSeconds(request.getWindowSeconds());
         rateLimitRule.setEnabled(request.getEnabled());
@@ -64,7 +68,8 @@ public class RateLimitRuleServiceImpl implements RateLimitRuleService {
     @Override
     public RateLimitRuleResponse getRuleById(Long id) {
 
-        RateLimitRule savedRule = rateLimitRuleRepository.findById(id).orElseThrow(() -> new RuntimeException("Rate limit rule not found with id: " + id));
+        RateLimitRule savedRule = rateLimitRuleRepository.findById(id)
+                .orElseThrow(() -> new RuleNotFoundException(id));
         return RateLimitRuleResponse.builder()
                 .id(savedRule.getId())
                 .ruleName(savedRule.getRuleName())
@@ -102,6 +107,7 @@ public class RateLimitRuleServiceImpl implements RateLimitRuleService {
     }
 
     @Override
+    @CacheEvict(cacheNames = "activeRules", allEntries = true)
     public RateLimitRuleResponse updateRule(
             Long id,
             RateLimitRuleRequest request) {
@@ -109,16 +115,12 @@ public class RateLimitRuleServiceImpl implements RateLimitRuleService {
         // 1. Find existing rule
         RateLimitRule rateLimitRule =
                 rateLimitRuleRepository.findById(id)
-                        .orElseThrow(() ->
-                                new RuntimeException(
-                                        "Rate limit rule not found with id: " + id
-                                )
-                        );
+                        .orElseThrow(() -> new RuleNotFoundException(id));
 
         // 2. Update fields
-        rateLimitRule.setRuleName(request.getRuleName());
-        rateLimitRule.setRoute(request.getRule());
-        rateLimitRule.setHttpMethod(request.getHttpMethod());
+        rateLimitRule.setRuleName(request.getRuleName().trim());
+        rateLimitRule.setRoute(request.getRule().trim());
+        rateLimitRule.setHttpMethod(request.getHttpMethod().trim().toUpperCase());
         rateLimitRule.setRequestLimit(request.getRequestLimit());
         rateLimitRule.setWindowSeconds(request.getWindowSeconds());
         rateLimitRule.setEnabled(request.getEnabled());
@@ -145,21 +147,19 @@ public class RateLimitRuleServiceImpl implements RateLimitRuleService {
     }
 
     @Override
+    @CacheEvict(cacheNames = "activeRules", allEntries = true)
     public void deleteRule(Long id) {
 
         RateLimitRule rateLimitRule =
                 rateLimitRuleRepository.findById(id)
-                        .orElseThrow(() ->
-                                new RuntimeException(
-                                        "Rate limit rule not found with id: " + id
-                                )
-                        );
+                        .orElseThrow(() -> new RuleNotFoundException(id));
 
         rateLimitRuleRepository.delete(rateLimitRule);
     }
 
     // Find an enabled rule matching the route and HTTP method
     @Override
+    @Cacheable(cacheNames = "activeRules", key = "#route + '::' + #httpMethod")
     public Optional<RateLimitRule> findActiveRule(
             String route,
             String httpMethod) {

@@ -1,18 +1,27 @@
 package com.rateguard.filter;
 
 import com.rateguard.entity.RateLimitRule;
+import com.rateguard.service.RateLimitDecision;
 import com.rateguard.service.RateLimitRuleService;
 import com.rateguard.service.RateLimiterService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Map;
 import java.util.Optional;
 
 @Component
@@ -21,6 +30,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private final RateLimitRuleService rateLimitRuleService;
     private final RateLimiterService rateLimiterService;
+    private final ObjectMapper objectMapper;
 
     @Override
     protected void doFilterInternal(
@@ -52,70 +62,67 @@ public class RateLimitFilter extends OncePerRequestFilter {
         String clientId = request.getHeader("X-Client-Id");
 
         // If client ID is missing, reject the request
-        if (StringUtils.isBlank(clientId)) {
-
-            response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-            response.setContentType("application/json");
-
-            response.getWriter().write(
-                    "{\"error\":\"X-Client-Id header is required\"}"
+        if (StringUtils.isBlank(clientId) || clientId.length() > 128) {
+            writeJson(
+                    response,
+                    HttpServletResponse.SC_BAD_REQUEST,
+                    Map.of(
+                            "error", "Bad Request",
+                            "message", "X-Client-Id header is required and must not exceed 128 characters"
+                    )
             );
-
             return;
         }
 
-        // 5. Create Redis key
-        String key =
-                "rate_limit:"
-                        + clientId
-                        + ":"
-                        + route
-                        + ":"
-                        + httpMethod;
-
-        // Example:
-        // rate_limit:user123:/api/v1/login:POST
+        // Use the rule ID and a one-way client identifier to keep keys compact,
+        // collision-safe, and free of directly identifiable client data.
+        String key = "rate_limit:" + rateLimitRule.getId() + ":" + sha256(clientId);
 
         // 6. Check Redis rate limiter
-        boolean allowed = rateLimiterService.isAllowed(
-                key,
-                rateLimitRule.getRequestLimit(),
-                rateLimitRule.getWindowSeconds()
+        RateLimitDecision decision;
+        try {
+            decision = rateLimiterService.checkLimit(
+                    key,
+                    rateLimitRule.getRequestLimit(),
+                    rateLimitRule.getWindowSeconds()
+            );
+        } catch (DataAccessException exception) {
+            writeJson(
+                    response,
+                    HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    Map.of(
+                            "error", "Service Unavailable",
+                            "message", "Rate limiting service is temporarily unavailable"
+                    )
+            );
+            return;
+        }
+
+        response.setHeader(
+                "X-RateLimit-Limit",
+                String.valueOf(rateLimitRule.getRequestLimit())
+        );
+        response.setHeader(
+                "X-RateLimit-Remaining",
+                String.valueOf(decision.remaining())
         );
 
         // 7. Reject if rate limit exceeded
-        if (!allowed) {
-
-            long resetTime =
-                    rateLimiterService.getResetTime(
-                            key,
-                            rateLimitRule.getWindowSeconds()
-                    );
-
-            long retryAfterSeconds =
-                    Math.max(
-                            1,
-                            (resetTime - System.currentTimeMillis()) / 1000
-                    );
-
-            response.setStatus(429);
+        if (!decision.allowed()) {
 
             response.setHeader(
                     "Retry-After",
-                    String.valueOf(retryAfterSeconds)
+                    String.valueOf(decision.retryAfterSeconds())
             );
-
-            response.setContentType("application/json");
-
-            String errorMessage = String.format(
-                    "{\"error\":\"Too Many Requests\"," +
-                            "\"message\":\"Rate limit exceeded. Try again in %d seconds.\"," +
-                            "\"retryAfter\":%d}",
-                    retryAfterSeconds,
-                    retryAfterSeconds
+            writeJson(
+                    response,
+                    429,
+                    Map.of(
+                            "error", "Too Many Requests",
+                            "message", "Rate limit exceeded",
+                            "retryAfter", decision.retryAfterSeconds()
+                    )
             );
-
-            response.getWriter().write(errorMessage);
 
             return;
         }
@@ -123,5 +130,26 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         // 8. Request allowed
         filterChain.doFilter(request, response);
+    }
+
+    private String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(
+                    digest.digest(value.getBytes(StandardCharsets.UTF_8))
+            );
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is not available", exception);
+        }
+    }
+
+    private void writeJson(
+            HttpServletResponse response,
+            int status,
+            Map<String, ?> body) throws IOException {
+        response.setStatus(status);
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        objectMapper.writeValue(response.getWriter(), body);
     }
 }
